@@ -2,8 +2,11 @@ import json
 import requests
 import datetime
 import os
+import sys
+import atexit
 from dateutil import parser
 import time
+
 
 # Detect if running on PythonAnywhere
 def is_pythonanywhere():
@@ -12,9 +15,52 @@ def is_pythonanywhere():
 
 # Determine config file path
 if is_pythonanywhere():
-    config_path = '/home/chriskim2273/pookie-shift-alarm/config.json' # lol 
+    dir_path = '/home/chriskim2273/pookie-shift-alarm/' # lol 
 else:
-    config_path = 'config.json'
+    dir_path = ''
+
+config_path = dir_path + 'config.json'
+
+# Lock file configuration
+LOCK_FILE = dir_path + 'shift_call_alarm.lock'
+
+def acquire_lock():
+    """Acquire a lock to prevent multiple instances from running"""
+    try:
+        # Check if lock file exists and if the process is still running
+        if os.path.exists(LOCK_FILE):
+            with open(LOCK_FILE, 'r') as f:
+                pid = f.read().strip()
+            
+            # Check if the process is still running
+            try:
+                os.kill(int(pid), 0)  # Signal 0 just checks if process exists
+                print(f"Another instance is already running (PID: {pid})")
+                return False
+            except (OSError, ValueError):
+                # Process not running, remove stale lock file
+                print("Removing stale lock file")
+                os.remove(LOCK_FILE)
+        
+        # Create lock file with current process ID
+        with open(LOCK_FILE, 'w') as f:
+            f.write(str(os.getpid()))
+        
+        print(f"Lock acquired (PID: {os.getpid()})")
+        return True
+        
+    except Exception as e:
+        print(f"Error acquiring lock: {e}")
+        return False
+
+def release_lock():
+    """Release the lock file"""
+    try:
+        if os.path.exists(LOCK_FILE):
+            os.remove(LOCK_FILE)
+            print("Lock released")
+    except Exception as e:
+        print(f"Error releasing lock: {e}")
 
 # Load configuration
 with open(config_path, 'r') as f:
@@ -26,16 +72,14 @@ MINUTES_BEFORE_EVENT = config['minutes_before_event']
 TIMEZONE = config['timezone']
 
 # Vapi configuration
-VAPI_API_KEY = config['vapi_api_key']
+VAPI_CONFIGS = config.get('vapi_configs', [])
 PHONE_NUMBER = config['phone_number']
-VAPI_PHONE_NUMBER_ID = config.get('vapi_phone_number_id', 'your_vapi_phone_number_id_here')
-VAPI_ASSISTANT_ID = config['vapi_assistant_id']
 CALL_INTERVAL_MINUTES = config['call_interval_minutes']
 MAX_CALLS = config['max_calls']
 MAX_CALL_DURATION_SECONDS = config.get('max_call_duration_seconds', 10)
 
 # File to store called events
-CALLED_EVENTS_FILE = 'called_events.json'
+CALLED_EVENTS_FILE = dir_path + 'called_events.json'
 
 def load_called_events():
     """Load events that have already been called"""
@@ -180,61 +224,86 @@ def should_call_for_event(event, called_events):
         is_in_window = call_window_end <= time_diff <= call_window_start
         print(f"Event '{event.get('summary', 'Untitled Event')}' time diff: {time_diff}, in window: {is_in_window}")
         
-        return is_in_window
+        if is_in_window:
+            # Calculate exact minutes before shift
+            minutes_before = int(time_diff.total_seconds() / 60)
+            return minutes_before
+        return False
     except Exception as e:
         print(f"Error parsing event time: {e}")
         return False
 
-def make_call():
-    """Make a call using Vapi API"""
-    if not VAPI_API_KEY or VAPI_API_KEY == "your_vapi_api_key_here":
-        print("VAPI_API_KEY not configured. Skipping call.")
+def make_call(minutes_before_shift=None):
+    """Make a call using Vapi API with fallback to multiple configurations"""
+    if not VAPI_CONFIGS:
+        print("No Vapi configurations found in config.json. Skipping call.")
         return False
         
-    if not VAPI_PHONE_NUMBER_ID or VAPI_PHONE_NUMBER_ID == "your_vapi_phone_number_id_here":
-        print("VAPI_PHONE_NUMBER_ID not configured. Skipping call.")
-        print("You need to add your Vapi phone number ID to config.json")
-        return False
-        
-    url = "https://api.vapi.ai/call"
-    headers = {
-        "Authorization": f"Bearer {VAPI_API_KEY}",
-        "Content-Type": "application/json"
-    }
-    
-    # Use the correct Vapi API format from the documentation
-    data = {
-        "assistantId": VAPI_ASSISTANT_ID,
-        "phoneNumberId": VAPI_PHONE_NUMBER_ID,
-        "customer": {
-            "number": PHONE_NUMBER
-        },
-        "maxDurationSeconds": MAX_CALL_DURATION_SECONDS
-    }
-    
-    try:
-        response = requests.post(url, headers=headers, json=data)
-        if response.status_code in [200, 201]:
-            print(f"Call initiated successfully to {PHONE_NUMBER} using assistant {VAPI_ASSISTANT_ID}")
-            print(f"Call will ring for up to {MAX_CALL_DURATION_SECONDS} seconds")
-            return True
-        else:
-            print(f"Failed to initiate call: {response.status_code} - {response.text}")
-            print("\nNote: Make sure your Vapi phone number ID is properly configured.")
-            return False
-    except Exception as e:
-        print(f"Error making call: {e}")
-        return False
+    for vapi_config in VAPI_CONFIGS:
+        VAPI_API_KEY = vapi_config.get('api_key')
+        VAPI_PHONE_NUMBER_ID = vapi_config.get('phone_number_id')
+        VAPI_ASSISTANT_ID = vapi_config.get('assistant_id')
 
-def call_until_answered():
+        if not VAPI_API_KEY or VAPI_API_KEY == "your_vapi_api_key_here":
+            print(f"VAPI_API_KEY not configured for {vapi_config.get('name', 'this config')}. Skipping.")
+            continue
+            
+        if not VAPI_PHONE_NUMBER_ID or VAPI_PHONE_NUMBER_ID == "your_vapi_phone_number_id_here":
+            print(f"VAPI_PHONE_NUMBER_ID not configured for {vapi_config.get('name', 'this config')}. Skipping.")
+            print(f"You need to add your Vapi phone number ID to config.json for {vapi_config.get('name', 'this config')}")
+            continue
+            
+        url = "https://api.vapi.ai/call"
+        headers = {
+            "Authorization": f"Bearer {VAPI_API_KEY}",
+            "Content-Type": "application/json"
+        }
+        
+        # Create a custom message with shift timing information
+        if minutes_before_shift:
+            custom_message = f"You have a shift very soon pookie! You have {minutes_before_shift} minutes to get ready!"
+        else:
+            custom_message = "You have a shift very soon pookie!"
+        
+        # Use the correct Vapi API format from the documentation
+        data = {
+            "assistantId": VAPI_ASSISTANT_ID,
+            "phoneNumberId": VAPI_PHONE_NUMBER_ID,
+            "customer": {
+                "number": PHONE_NUMBER
+            },
+            "maxDurationSeconds": MAX_CALL_DURATION_SECONDS,
+            "assistant": {
+                "firstMessage": custom_message
+            }
+        }
+        
+        try:
+            response = requests.post(url, headers=headers, json=data)
+            if response.status_code in [200, 201]:
+                print(f"Call initiated successfully to {PHONE_NUMBER} using assistant {VAPI_ASSISTANT_ID} from {vapi_config.get('name', 'this config')}")
+                print(f"Call will ring for up to {MAX_CALL_DURATION_SECONDS} seconds")
+                print(f"Message: {custom_message}")
+                return True
+            else:
+                print(f"Failed to initiate call: {response.status_code} - {response.text} for {vapi_config.get('name', 'this config')}")
+                print(f"Attempting next Vapi config...")
+        except Exception as e:
+            print(f"Error making call for {vapi_config.get('name', 'this config')}: {e}")
+            print(f"Attempting next Vapi config...")
+    
+    print("All Vapi configurations failed. Unable to make call.")
+    return False
+
+def call_until_answered(minutes_before_shift=None):
     """Make calls every 5 minutes until answered (max 5 calls)"""
-    if not VAPI_API_KEY or VAPI_API_KEY == "your_vapi_api_key_here":
-        print("VAPI_API_KEY not configured. Would make calls in production.")
+    if not VAPI_CONFIGS:
+        print("No Vapi configurations found in config.json. Would make calls in production.")
         return True  # Simulate success for testing
         
     for i in range(MAX_CALLS):
         print(f"Making call attempt {i+1}/{MAX_CALLS}")
-        if make_call():
+        if make_call(minutes_before_shift):
             return True
         if i < MAX_CALLS - 1:  # Don't wait after the last call
             print(f"Waiting {CALL_INTERVAL_MINUTES} minutes before next call...")
@@ -248,10 +317,18 @@ def test_call():
     print("=" * 50)
     
     print(f"Phone Number: {PHONE_NUMBER}")
-    print(f"Vapi Phone Number ID: {VAPI_PHONE_NUMBER_ID}")
-    print(f"Assistant ID: {VAPI_ASSISTANT_ID}")
+    if VAPI_CONFIGS:
+        print("Vapi Configurations:")
+        for i, vapi_config in enumerate(VAPI_CONFIGS):
+            print(f"  {i+1}. {vapi_config.get('name', 'Default')}")
+            api_key = vapi_config.get('api_key')
+            if api_key and api_key != "your_vapi_api_key_here":
+                print(f"     API Key: {api_key[:8]}...{api_key[-4:] if len(api_key) > 12 else '***'}")
+            else:
+                print(f"     API Key: Not configured")
+    else:
+        print("No Vapi configurations found in config.json.")
     print(f"Max Call Duration: {MAX_CALL_DURATION_SECONDS} seconds")
-    print(f"API Key: {VAPI_API_KEY[:8]}...{VAPI_API_KEY[-4:] if len(VAPI_API_KEY) > 12 else '***'}")
     
     print("\nInitiating test call...")
     if make_call():
@@ -264,66 +341,78 @@ def test_call():
 
 def main():
     """Main function to check events and make calls"""
-    import sys
     
-    # Check if test mode is requested
-    if len(sys.argv) > 1:
-        if sys.argv[1] == "--test":
-            test_call()
-            return
-        elif sys.argv[1] in ["--help", "-h", "help"]:
-            print("Shift Call Alarm - Usage:")
-            print("  python shift_call_alarm.py          - Check calendar and make calls for upcoming events")
-            print("  python shift_call_alarm.py --test   - Test the calling functionality")
-            print("  python shift_call_alarm.py --help   - Show this help message")
-            return
-        else:
-            print(f"Unknown argument: {sys.argv[1]}")
-            print("Use --help for usage information")
-            return
+    # Acquire lock
+    if not acquire_lock():
+        sys.exit(1)
+        
+    # Register cleanup function to ensure lock is released
+    atexit.register(release_lock)
     
-    print("=" * 50)
-    print("Shift Call Alarm - Checking for upcoming events...")
-    print("=" * 50)
-    
-    # Load events that have already been called
-    called_events = load_called_events()
-    print(f"Loaded {len(called_events)} previously called events")
-    
-    events = get_upcoming_events()
-    
-    if not events:
-        print("No upcoming events found.")
-        return
-    
-    print(f"Found {len(events)} events to check")
-    
-    call_made = False
-    for event in events:
-        if 'start' in event:
-            event_summary = event.get('summary', 'Untitled Event')
-            print(f"\nChecking event: {event_summary}")
-            
-            if should_call_for_event(event, called_events):
-                print(f"Making call for event: {event_summary}")
-                if call_until_answered():
-                    # Mark event as called
-                    called_events.add(event.get('id', ''))
-                    save_called_events(called_events)
-                    print(f"Event marked as called: {event_summary}")
-                    call_made = True
-                    break
+    try:
+        # Check if test mode is requested
+        if len(sys.argv) > 1:
+            if sys.argv[1] == "--test":
+                test_call()
+                return
+            elif sys.argv[1] in ["--help", "-h", "help"]:
+                print("Shift Call Alarm - Usage:")
+                print("  python shift_call_alarm.py          - Check calendar and make calls for upcoming events")
+                print("  python shift_call_alarm.py --test   - Test the calling functionality")
+                print("  python shift_call_alarm.py --help   - Show this help message")
+                return
             else:
-                print(f"Not time to call for event: {event_summary}")
-        else:
-            print("Skipping event without start time")
-    
-    if not call_made:
-        print("\nNo calls were made.")
-    
-    print("=" * 50)
-    print("Shift Call Alarm - Completed")
-    print("=" * 50)
+                print(f"Unknown argument: {sys.argv[1]}")
+                print("Use --help for usage information")
+                return
+        
+        print("=" * 50)
+        print("Shift Call Alarm - Checking for upcoming events...")
+        print("=" * 50)
+        
+        # Load events that have already been called
+        called_events = load_called_events()
+        print(f"Loaded {len(called_events)} previously called events")
+        
+        events = get_upcoming_events()
+        
+        if not events:
+            print("No upcoming events found.")
+            return
+        
+        print(f"Found {len(events)} events to check")
+        
+        call_made = False
+        for event in events:
+            if 'start' in event:
+                event_summary = event.get('summary', 'Untitled Event')
+                print(f"\nChecking event: {event_summary}")
+                
+                minutes_before_shift = should_call_for_event(event, called_events)
+                if minutes_before_shift:
+                    print(f"Making call for event: {event_summary} (will ring in {minutes_before_shift} minutes)")
+                    if call_until_answered(minutes_before_shift):
+                        # Mark event as called
+                        called_events.add(event.get('id', ''))
+                        save_called_events(called_events)
+                        print(f"Event marked as called: {event_summary}")
+                        call_made = True
+                        break
+                else:
+                    print(f"Not time to call for event: {event_summary}")
+            else:
+                print("Skipping event without start time")
+        
+        if not call_made:
+            print("\nNo calls were made.")
+        
+        print("=" * 50)
+        print("Shift Call Alarm - Completed")
+        print("=" * 50)
+        
+    finally:
+        # Ensure lock is released
+        release_lock()
 
 if __name__ == "__main__":
     main()

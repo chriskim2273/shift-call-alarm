@@ -1,12 +1,23 @@
 {
     "calendar_id": "your_calendar_id@group.calendar.google.com",
     "minutes_before_event": 30,
+    "timezone": "America/New_York",
+    "phone_number": "+1234567890",
     "call_interval_minutes": 5,
     "max_calls": 5,
     "max_call_duration_seconds": 30,
-    "phone_number": "+1234567890",
-    "vapi_phone_number_id": "your_vapi_phone_number_id_here",
-    "vapi_api_key": "your_vapi_api_key_here",
-    "vapi_assistant_id": "your_vapi_assistant_id_here",
-    "timezone": "America/New_York"
+    "vapi_configs": [
+        {
+            "name": "Primary",
+            "api_key": "your_vapi_api_key_here",
+            "assistant_id": "your_vapi_assistant_id_here",
+            "phone_number_id": "your_vapi_phone_number_id_here"
+        },
+        {
+            "name": "Backup",
+            "api_key": "your_backup_vapi_api_key_here",
+            "assistant_id": "your_backup_vapi_assistant_id_here",
+            "phone_number_id": "your_backup_vapi_phone_number_id_here"
+        }
+    ]
 }

@@ -4,12 +4,14 @@ A Python script that automatically monitors Google Calendar for upcoming shifts 
 
 ## Features
 
-- **Automatic Calendar Monitoring**: Checks Google Calendar every 5 minutes for upcoming events
+- **Automatic Calendar Monitoring**: Checks Google Calendar for upcoming events
 - **Smart Call Timing**: Initiates calls 30 minutes before each shift/event
 - **Retry Logic**: Makes up to 5 call attempts if not answered, with 5-minute intervals
 - **Duplicate Prevention**: Tracks called events to avoid duplicate calls
+- **Process Locking**: Prevents multiple instances from running simultaneously
 - **PythonAnywhere Ready**: Automatically detects and adapts to PythonAnywhere environment
 - **Flexible Configuration**: Easy-to-modify settings for timing, phone numbers, and API keys
+- **Multiple Vapi Configurations**: Support for backup API configurations
 
 ## Prerequisites
 
@@ -50,13 +52,24 @@ A Python script that automatically monitors Google Calendar for upcoming shifts 
   "calendar_id": "your_calendar_id@group.calendar.google.com",
   "minutes_before_event": 30,
   "timezone": "America/New_York",
-  "vapi_api_key": "your_vapi_api_key_here",
   "phone_number": "+1234567890",
-  "vapi_phone_number_id": "your_vapi_phone_number_id",
-  "vapi_assistant_id": "your_vapi_assistant_id",
   "call_interval_minutes": 5,
   "max_calls": 5,
-  "max_call_duration_seconds": 10
+  "max_call_duration_seconds": 30,
+  "vapi_configs": [
+    {
+      "name": "Primary",
+      "api_key": "your_vapi_api_key_here",
+      "assistant_id": "your_vapi_assistant_id_here",
+      "phone_number_id": "your_vapi_phone_number_id_here"
+    },
+    {
+      "name": "Backup",
+      "api_key": "your_backup_vapi_api_key_here",
+      "assistant_id": "your_backup_vapi_assistant_id_here",
+      "phone_number_id": "your_backup_vapi_phone_number_id_here"
+    }
+  ]
 }
 ```
 
@@ -67,13 +80,24 @@ A Python script that automatically monitors Google Calendar for upcoming shifts 
 | `calendar_id` | Your Google Calendar ID (found in calendar settings) | Required |
 | `minutes_before_event` | How many minutes before an event to make the call | 30 |
 | `timezone` | Your timezone (e.g., "America/New_York", "Europe/London") | Required |
-| `vapi_api_key` | Your Vapi API key from the Vapi dashboard | Required |
 | `phone_number` | Phone number to receive calls (include country code) | Required |
-| `vapi_phone_number_id` | Vapi phone number ID for making outbound calls | Required |
-| `vapi_assistant_id` | Vapi assistant ID that will handle the call | Required |
 | `call_interval_minutes` | Minutes between retry attempts | 5 |
 | `max_calls` | Maximum number of call attempts per event | 5 |
-| `max_call_duration_seconds` | Maximum call duration in seconds | 10 |
+| `max_call_duration_seconds` | Maximum call duration in seconds | 30 |
+| `vapi_configs` | Array of Vapi configurations for redundancy | Required |
+
+### Vapi Configuration Structure
+
+Each Vapi configuration in the `vapi_configs` array should contain:
+
+| Field | Description | Required |
+|-------|-------------|----------|
+| `name` | Descriptive name for this configuration | Yes |
+| `api_key` | Your Vapi API key from the Vapi dashboard | Yes |
+| `assistant_id` | Vapi assistant ID that will handle the call | Yes |
+| `phone_number_id` | Vapi phone number ID for making outbound calls | Yes |
+
+**Note**: The script will try each configuration in order until one succeeds, providing automatic fallback if your primary Vapi configuration fails.
 
 ## Google Calendar Setup
 
@@ -98,6 +122,7 @@ A Python script that automatically monitors Google Calendar for upcoming shifts 
 3. **Create a phone number** for making outbound calls
 4. **Create an assistant** that will handle the call logic
 5. **Note down the IDs** for your configuration
+6. **Consider setting up multiple configurations** for redundancy
 
 ## Usage
 
@@ -118,7 +143,7 @@ python shift_call_alarm.py --help
 #### Windows Task Scheduler
 1. Open Task Scheduler
 2. Create Basic Task
-3. Set trigger to every 5 minutes
+3. Set trigger to every 15 minutes (or your preferred interval)
 4. Action: Start a program
 5. Program: `python`
 6. Arguments: `C:\path\to\shift_call_alarm.py`
@@ -128,8 +153,8 @@ python shift_call_alarm.py --help
 # Edit crontab
 crontab -e
 
-# Add this line to run every 5 minutes
-*/5 * * * * /usr/bin/python3 /path/to/shift_call_alarm.py
+# Add this line to run every 15 minutes
+*/15 * * * * /usr/bin/python3 /path/to/shift_call_alarm.py
 ```
 
 #### PythonAnywhere
@@ -137,16 +162,30 @@ crontab -e
 2. The script automatically detects PythonAnywhere and uses the correct paths
 3. Set up a scheduled task in PythonAnywhere's Tasks tab
 4. Command: `python3 /home/chriskim2273/pookie-shift-alarm/shift_call_alarm.py`
-5. Schedule: Every 5 minutes
+5. Schedule: Every 15 minutes (or your preferred interval)
+
+## Process Locking
+
+The script includes a built-in process locking mechanism to prevent multiple instances from running simultaneously:
+
+- **Lock File**: Creates `shift_call_alarm.lock` when running
+- **Process ID Tracking**: Stores the current process ID in the lock file
+- **Duplicate Prevention**: Subsequent instances detect the lock and exit gracefully
+- **Automatic Cleanup**: Lock is automatically released when the script completes or crashes
+- **Stale Lock Handling**: Automatically removes lock files from dead processes
+
+This ensures that even if your scheduled task runs every 15 minutes, only one instance will be active at a time, preventing duplicate calls and API usage.
 
 ## How It Works
 
-1. **Calendar Check**: Script fetches upcoming events from Google Calendar
-2. **Event Filtering**: Identifies events within the call window (30 minutes before)
-3. **Call Initiation**: Makes a phone call using Vapi API
-4. **Retry Logic**: If unanswered, retries every 5 minutes up to 5 times
-5. **Tracking**: Records called events to prevent duplicates
-6. **Logging**: Provides detailed console output for monitoring
+1. **Process Lock**: Script acquires a lock to prevent multiple instances
+2. **Calendar Check**: Fetches upcoming events from Google Calendar
+3. **Event Filtering**: Identifies events within the call window (30 minutes before)
+4. **Call Initiation**: Makes a phone call using Vapi API (with fallback configurations)
+5. **Retry Logic**: If unanswered, retries every 5 minutes up to 5 times
+6. **Tracking**: Records called events to prevent duplicates
+7. **Logging**: Provides detailed console output for monitoring
+8. **Lock Release**: Automatically releases the process lock when complete
 
 ## File Structure
 
@@ -156,15 +195,21 @@ shift-call-alarm/
 ├── config.json.example    # Example configuration file
 ├── requirements.txt       # Python dependencies
 ├── called_events.json     # Auto-generated tracking file
+├── shift_call_alarm.lock  # Auto-generated process lock file
 ├── README.md             # This file
-└── test_calendar.py      # Calendar testing utility
+└── .gitignore            # Git ignore file
 ```
 
-**Note:** `config.json` is not included in the repository (it's in `.gitignore`) because it contains sensitive information like API keys. You need to create your own `config.json` by copying `config.json.example`.
+**Note:** `config.json`, `called_events.json`, and `shift_call_alarm.lock` are not included in the repository (they're in `.gitignore`) because they contain sensitive information or are auto-generated. You need to create your own `config.json` by copying `config.json.example`.
 
 ## Troubleshooting
 
 ### Common Issues
+
+**"Another instance is already running"**
+- This is normal behavior - the script prevents duplicate instances
+- Wait for the current instance to complete
+- If this persists, check if the lock file exists and remove it manually
 
 **"Failed to fetch calendar"**
 - Check if your calendar is public
@@ -203,6 +248,7 @@ This will:
 - Use environment variables for sensitive data in production
 - Regularly rotate your API keys
 - Monitor your Vapi usage to avoid unexpected charges
+- The lock file mechanism helps prevent resource conflicts
 
 ## Support
 
@@ -210,6 +256,7 @@ For issues related to:
 - **Google Calendar**: Check Google's API documentation
 - **Vapi**: Contact Vapi support or check their documentation
 - **Script functionality**: Check the console output for error messages
+- **Process locking**: Check if lock files exist and remove stale ones if needed
 
 ## License
 
